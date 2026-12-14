@@ -43,7 +43,13 @@ typedef unsigned int gid_t;
 #ifndef S_IFIFO
 # define S_IFIFO _S_IFIFO
 #endif
-/* No S_IFLNK / S_IFSOCK: fsmagic.c then skips lstat()/readlink(). */
+/* Links, junctions and AF_UNIX sockets are reparse points; see posix.c. */
+#ifndef S_IFLNK
+# define S_IFLNK 0xA000
+#endif
+#ifndef S_IFSOCK
+# define S_IFSOCK 0xC000
+#endif
 #ifndef S_IFBLK
 # define S_IFBLK 0x3000
 #endif
@@ -52,8 +58,8 @@ typedef unsigned int gid_t;
 #define S_ISCHR(m)  (((m) & S_IFMT) == S_IFCHR)
 #define S_ISFIFO(m) (((m) & S_IFMT) == S_IFIFO)
 #define S_ISBLK(m)  0
-#define S_ISLNK(m)  0
-#define S_ISSOCK(m) 0
+#define S_ISLNK(m)  (((m) & S_IFMT) == S_IFLNK)
+#define S_ISSOCK(m) (((m) & S_IFMT) == S_IFSOCK)
 #ifndef S_IRUSR
 # define S_IRUSR _S_IREAD
 # define S_IWUSR _S_IWRITE
@@ -83,6 +89,20 @@ typedef unsigned int gid_t;
 #ifndef O_NOCTTY
 # define O_NOCTTY 0
 #endif
+
+/*
+ * lstat(2) / readlink(2), and stat(2) / open(2) that follow WSL symlinks
+ * too: win32/posix.c. Function-like, so `struct stat' is left alone.
+ */
+struct stat;
+int file_win32_stat(const char *, struct stat *);
+int file_win32_open(const char *, int, ...);
+#define open(...) file_win32_open(__VA_ARGS__)
+int file_win32_lstat(const char *, struct stat *);
+ssize_t file_win32_readlink(const char *, char *, size_t);
+#define stat(p, s) file_win32_stat((p), (s))
+#define lstat(p, s) file_win32_lstat((p), (s))
+#define readlink(p, b, n) file_win32_readlink((p), (b), (n))
 
 /* strings.h */
 #define strcasecmp  _stricmp

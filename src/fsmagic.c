@@ -311,8 +311,11 @@ file_fsmagic(struct magic_set *ms, const char *fn, struct stat *sb)
 		buf[nch] = '\0';	/* readlink(2) does not do this */
 
 		/* If broken symlink, say so and quit early. */
-#ifdef __linux__
+#if defined(__linux__) || defined(WIN32)
 		/*
+		 * On Windows the target may be "C:\x", "..\x" or, for links made
+		 * by WSL, a POSIX path: stat() of the link itself (which also
+		 * follows WSL links, see win32/posix.c) settles it.
 		 * linux procfs/devfs makes symlinks like pipe:[3515864880]
 		 * that we can't stat their readlink output, so stat the
 		 * original filename instead.
