@@ -3,10 +3,15 @@
   "version-string": "5.47",
   "description": "file(1) and libmagic, CMake/MSVC portable fork",
   "dependencies": [
-    { "name": "pcre2", "platform": "windows & !mingw" },
     "zlib",
     "bzip2",
     "liblzma",
     "zstd"
-  ]
+  ],
+  "features": {
+    "pcre2": {
+      "description": "PCRE2's POSIX wrapper as the regex backend (FILE_REGEX=pcre2) instead of the bundled musl/TRE one",
+      "dependencies": [ "pcre2" ]
+    }
+  }
 }

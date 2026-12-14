@@ -98,11 +98,45 @@ if(HAVE_SYS_SYSMACROS_H)
 endif()
 
 # ---------------------------------------------------------------------------
-# Regex: POSIX <regex.h>. MSVC has none -> PCRE2's POSIX wrapper (vcpkg pcre2).
+# Regex: POSIX <regex.h>.
+#   system  - the C library's (glibc, musl, BSD libc)
+#   bundled - musl's TRE-derived POSIX regex, third_party/musl-regex
+#   pcre2   - PCRE2's POSIX wrapper (Perl semantics, not POSIX ERE)
+#   auto    - system if there is one, else bundled
 # ---------------------------------------------------------------------------
+set(FILE_REGEX "auto" CACHE STRING "Regex backend: auto, system, bundled or pcre2")
+set_property(CACHE FILE_REGEX PROPERTY STRINGS auto system bundled pcre2)
 check_include_file(regex.h HAVE_REGEX_H)
 set(FILE_REGEX_LIBS "")
-if(NOT HAVE_REGEX_H)
+set(_regex ${FILE_REGEX})
+if(_regex STREQUAL "auto")
+  if(HAVE_REGEX_H)
+    set(_regex system)
+  else()
+    set(_regex bundled)
+  endif()
+endif()
+if(_regex STREQUAL "system")
+  if(NOT HAVE_REGEX_H)
+    message(FATAL_ERROR "FILE_REGEX=system but there is no <regex.h>")
+  endif()
+  set(FILE_REGEX_BACKEND "system <regex.h>")
+elseif(_regex STREQUAL "bundled")
+  set(_mr ${CMAKE_CURRENT_SOURCE_DIR}/third_party/musl-regex)
+  add_library(file_regex STATIC ${_mr}/regcomp.c ${_mr}/regexec.c
+    ${_mr}/regerror.c ${_mr}/tre-mem.c)
+  set_target_properties(file_regex PROPERTIES POSITION_INDEPENDENT_CODE ON)
+  target_include_directories(file_regex PRIVATE ${_mr}/include)
+  if(MSVC)
+    target_compile_definitions(file_regex PRIVATE restrict=__restrict
+      _CRT_SECURE_NO_WARNINGS)
+    target_compile_options(file_regex PRIVATE /W3 /wd4244 /wd4267 /wd4018)
+  endif()
+  # Ahead of win32/ and of the system headers, so <regex.h> is this one.
+  list(PREPEND FILE_INCLUDES ${_mr}/include)
+  set(FILE_REGEX_LIBS file_regex)
+  set(FILE_REGEX_BACKEND "bundled musl/TRE")
+elseif(_regex STREQUAL "pcre2")
   find_package(PCRE2 CONFIG COMPONENTS 8BIT POSIX)
   if(TARGET PCRE2::POSIX)
     set(FILE_REGEX_LIBS PCRE2::POSIX PCRE2::8BIT)
@@ -113,9 +147,15 @@ if(NOT HAVE_REGEX_H)
     list(APPEND FILE_INCLUDES ${PCRE2POSIX_INCLUDE_DIR})
     set(FILE_REGEX_LIBS ${PCRE2POSIX_LIBRARY} ${PCRE2_8_LIBRARY})
   endif()
+  # win32/regex.h (MSVC) and the generic shim below pick pcre2posix.h.
+  list(APPEND FILE_DEFS FILE_REGEX_PCRE2)
+  if(NOT MSVC)
+    file(WRITE ${GEN}/pcre2/regex.h "#include <pcre2posix.h>\n")
+    list(PREPEND FILE_INCLUDES ${GEN}/pcre2)
+  endif()
   set(FILE_REGEX_BACKEND "PCRE2 POSIX wrapper")
 else()
-  set(FILE_REGEX_BACKEND "system <regex.h>")
+  message(FATAL_ERROR "FILE_REGEX must be auto, system, bundled or pcre2")
 endif()
 
 # ---------------------------------------------------------------------------
@@ -312,6 +352,14 @@ install(TARGETS magic file
   ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR}
   PUBLIC_HEADER DESTINATION ${CMAKE_INSTALL_INCLUDEDIR})
 install(FILES ${MAGIC_MGC} DESTINATION ${CMAKE_INSTALL_DATADIR}/misc)
+if(NOT BUILD_SHARED_LIBS)
+  # A static libmagic needs these too when linked into another program.
+  foreach(t file_compat file_regex)
+    if(TARGET ${t})
+      install(TARGETS ${t} ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR})
+    endif()
+  endforeach()
+endif()
 
 # ---------------------------------------------------------------------------
 # Tests: tests/*.testfile vs *.result, like tests/Makefile.am check-local
@@ -380,6 +428,27 @@ if(FILE_BUILD_TESTS)
     endforeach()
   else()
     message(STATUS "external decompression tests skipped (no gzip or no fork)")
+  endif()
+
+  # Port tests: POSIX ERE semantics of the regex backend, and one magic
+  # entry where they show (a SAM file with no optional fields is not SAM to
+  # upstream's ^[!-?A-~]{1,255}(\t[^\t]+){11}). PCRE2 fails both.
+  add_executable(file_regex_posix ${CMAKE_CURRENT_SOURCE_DIR}/tests/port/regex_posix.c)
+  target_include_directories(file_regex_posix PRIVATE ${FILE_INCLUDES})
+  target_compile_definitions(file_regex_posix PRIVATE ${FILE_DEFS})
+  target_compile_options(file_regex_posix PRIVATE ${FILE_COMPILE_OPTS})
+  target_link_libraries(file_regex_posix PRIVATE ${FILE_COMPAT_LIB}
+    ${FILE_REGEX_LIBS} ${FILE_PLATFORM_LIBS})
+  add_test(NAME port_regex_posix COMMAND file_regex_posix)
+  add_test(NAME port_regex_sam_11_columns COMMAND file -b -m ${MAGIC_MGC}
+           ${CMAKE_CURRENT_SOURCE_DIR}/tests/port/sam-11-columns.sam)
+  set_tests_properties(port_regex_sam_11_columns PROPERTIES
+    PASS_REGULAR_EXPRESSION "^ASCII text"
+    FAIL_REGULAR_EXPRESSION "SAM")
+  if(_regex STREQUAL "pcre2")
+    # Known: PCRE is not POSIX ERE. Kept as a reminder, expected to fail.
+    set_tests_properties(port_regex_posix port_regex_sam_11_columns
+      PROPERTIES WILL_FAIL TRUE)
   endif()
 endif()
 
