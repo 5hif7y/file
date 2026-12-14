@@ -95,6 +95,15 @@
 
 #define ENABLE_CONDITIONALS
 
+/*
+ * file_zmagic() (-z) needs fork(2) only for the external decompressors;
+ * the built-in ones (zlib, bzip2, xz, zstd...) run in-process.  Platforms
+ * without fork (native Windows) define FILE_ZMAGIC_NOFORK to keep them.
+ */
+#if HAVE_FORK || defined(FILE_ZMAGIC_NOFORK)
+#define HAVE_ZMAGIC 1
+#endif
+
 #ifndef MAGIC
 #define MAGIC "/etc/magic"
 #endif
@@ -565,7 +574,7 @@ file_protected int file_printf(struct magic_set *, const char *, ...)
 file_protected int file_reset(struct magic_set *, int);
 file_protected int file_tryelf(struct magic_set *, const struct buffer *);
 file_protected int file_trycdf(struct magic_set *, const struct buffer *);
-#if HAVE_FORK
+#if HAVE_ZMAGIC
 file_protected int file_zmagic(struct magic_set *, const struct buffer *,
     const char *);
 #endif

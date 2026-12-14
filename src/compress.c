@@ -226,7 +226,7 @@ file_private const struct {
 #define ERRDATA	2
 
 file_private ssize_t swrite(int, const void *, size_t);
-#if HAVE_FORK
+#if HAVE_ZMAGIC
 file_private size_t ncompr = __arraycount(compr);
 file_private int uncompressbuf(int, size_t, size_t, int, const unsigned char *,
     unsigned char **, size_t *);
@@ -291,8 +291,10 @@ file_zmagic(struct magic_set *ms, const struct buffer *b, const char *name)
 	int fd = b->fd;
 	const unsigned char *buf = CAST(const unsigned char *, b->fbuf);
 	size_t nbytes = b->flen;
+#if HAVE_FORK
 	int sa_saved = 0;
 	struct sigaction sig_act;
+#endif
 
 	if ((ms->flags & MAGIC_COMPRESS) == 0)
 		return 0;
@@ -311,6 +313,7 @@ file_zmagic(struct magic_set *ms, const struct buffer *b, const char *name)
 		if (!zm)
 			continue;
 
+#if HAVE_FORK
 		/* Prevent SIGPIPE death if child dies unexpectedly */
 		if (!sa_saved) {
 			//We can use sig_act for both new and old, but
@@ -319,6 +322,7 @@ file_zmagic(struct magic_set *ms, const struct buffer *b, const char *name)
 			new_act.sa_handler = SIG_IGN;
 			sa_saved = sigaction(SIGPIPE, &new_act, &sig_act) != -1;
 		}
+#endif
 
 		nsz = nbytes;
 		free(newbuf);
@@ -380,8 +384,10 @@ file_zmagic(struct magic_set *ms, const struct buffer *b, const char *name)
 out:
 	DPRINTF("rv = %d\n", rv);
 
+#if HAVE_FORK
 	if (sa_saved && sig_act.sa_handler != SIG_IGN)
 		(void)sigaction(SIGPIPE, &sig_act, NULL);
+#endif
 
 	free(newbuf);
 	ms->flags |= MAGIC_COMPRESS;
@@ -565,7 +571,7 @@ file_pipe2file(struct magic_set *ms, int fd, const void *startbuf,
 	}
 	return fd;
 }
-#if HAVE_FORK
+#if HAVE_ZMAGIC
 #ifdef BUILTIN_DECOMPRESS
 
 #define FHCRC		(1 << 1)
@@ -920,6 +926,7 @@ makeerror(unsigned char **buf, size_t *len, const char *fmt, ...)
 	return ERRDATA;
 }
 
+#if HAVE_FORK
 static void
 closefd(int *fd, size_t i)
 {
@@ -1048,6 +1055,8 @@ filter_error(unsigned char *ubuf, ssize_t n)
 	return n;
 }
 
+#endif /* HAVE_FORK */
+
 file_private const char *
 methodname(size_t method)
 {
@@ -1124,6 +1133,7 @@ file_private int
 uncompressbuf(int fd, size_t bytes_max, size_t method, int nofork,
     const unsigned char *old, unsigned char **newch, size_t* n)
 {
+#if HAVE_FORK
 	int fdp[3][2];
 	int status, rv, w;
 	pid_t pid;
@@ -1134,6 +1144,7 @@ uncompressbuf(int fd, size_t bytes_max, size_t method, int nofork,
 #ifdef HAVE_POSIX_SPAWNP
 	posix_spawn_file_actions_t fa;
 #endif
+#endif /* HAVE_FORK */
 	int (*decompress)(const unsigned char *, unsigned char **,
 	    size_t, size_t *, int) = getdecompressor(method);
 
@@ -1149,6 +1160,12 @@ uncompressbuf(int fd, size_t bytes_max, size_t method, int nofork,
 		return (*decompress)(old, newch, bytes_max, n, 1);
 	}
 
+#if !HAVE_FORK
+	/* No fork/exec here: only the built-in decompressors are usable. */
+	(void)fd;
+	return makeerror(newch, n, "External decompressor `%s' is not "
+	    "supported on this platform", compr[method].argv[0]);
+#else
 	(void)fflush(stdout);
 	(void)fflush(stderr);
 
@@ -1298,5 +1315,6 @@ wait_err:
 	DPRINTF("Returning %p n=%" SIZE_T_FORMAT "u rv=%d\n", *newch, *n, rv);
 
 	return rv;
+#endif /* HAVE_FORK */
 }
 #endif

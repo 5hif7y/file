@@ -369,7 +369,7 @@ file_buffer(struct magic_set *ms, int fd, struct stat *st,
 		}
 	}
 #endif
-#if HAVE_FORK
+#if HAVE_ZMAGIC
 	/* try compression stuff */
 	if ((ms->flags & MAGIC_NO_CHECK_COMPRESS) == 0) {
 		m = file_zmagic(ms, &b, inname);
@@ -505,7 +505,7 @@ simple:
 		if (file_printf(ms, "%s", code_mime) == -1)
 			rv = -1;
 	}
-#if HAVE_FORK
+#if HAVE_ZMAGIC
  done_encoding:
 #endif
 	free(rbuf);
