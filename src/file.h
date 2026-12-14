@@ -52,7 +52,13 @@
 #define __STDC_FORMAT_MACROS
 #endif
 
-#ifdef _WIN32
+/*
+ * The format strings below get a conversion letter appended ("u", "x",
+ * "d"), so they must be length modifiers only. PRIu64 and friends already
+ * end in a conversion letter, which printed "(532u)" on 64-bit Windows.
+ * MSVC 2015 and later understand the C99 modifiers, so use those there.
+ */
+#if defined(_WIN32) && !defined(_MSC_VER)
 # ifdef PRIu32
 #  ifdef _WIN64
 #   define SIZE_T_FORMAT PRIu64

@@ -455,6 +455,19 @@ if(FILE_BUILD_TESTS)
     set_tests_properties(port_regex_posix port_regex_sam_11_columns
       PROPERTIES WILL_FAIL TRUE)
   endif()
+
+  # Port tests: output formatting. On Windows a tab in a description used
+  # to be printed raw (MSVC isprint('\t') is true outside the C locale) and
+  # size_t counts came out as "(320u)" (PRIu64 plus an appended "u").
+  add_test(NAME port_output_escapes_tab COMMAND file -b -m ${MAGIC_MGC}
+           ${CMAKE_CURRENT_SOURCE_DIR}/tests/port/magic-fragment.txt)
+  set_tests_properties(port_output_escapes_tab PROPERTIES
+    PASS_REGULAR_EXPRESSION "\\\\011string\\\\011EXAMPLE"
+    FAIL_REGULAR_EXPRESSION "\t")
+  add_test(NAME port_output_size_t_format COMMAND file -b -m ${MAGIC_MGC}
+           ${CMAKE_CURRENT_SOURCE_DIR}/tests/port/long-line.txt)
+  set_tests_properties(port_output_size_t_format PROPERTIES
+    PASS_REGULAR_EXPRESSION "with very long lines \\(320\\)")
 endif()
 
 message(STATUS "file ${PROJECT_VERSION}: regex = ${FILE_REGEX_BACKEND}; "

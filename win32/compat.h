@@ -21,6 +21,23 @@
 #include <process.h>
 #include <sys/types.h>
 #include <sys/stat.h>
+#include <ctype.h>
+
+/*
+ * isprint() as in the C locale. file(1) calls setlocale(LC_CTYPE, ""), and
+ * under a Windows code page MSVC's isprint() is true for '\t' and for
+ * 0x80-0xff, so tabs and high bytes were printed raw instead of as \011.
+ * glibc answers false for those in every locale, which is what upstream's
+ * output assumes. Only isprint is replaced; the other classes are not used
+ * to decide what gets escaped.
+ */
+static __inline int
+file_win32_isprint(int c)
+{
+	return c >= 0x20 && c <= 0x7e;
+}
+#undef isprint
+#define isprint(c) file_win32_isprint(c)
 
 /* ssize_t / mode_t / pid_t */
 #ifndef _SSIZE_T_DEFINED

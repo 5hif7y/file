@@ -1,0 +1,4 @@
+# example: magic fragment used by the port tests
+#
+0	string	EXAMPLE	example data
+>8	byte	1	version 1
