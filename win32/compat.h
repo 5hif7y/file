@@ -1,0 +1,113 @@
+/*
+ * win32/compat.h - minimal POSIX layer for building file/libmagic with
+ * native MSVC (no Cygwin/MSYS). Force-included with /FI by CMakeLists.txt,
+ * so it is seen before every translation unit, including config.h.
+ *
+ * Only what libmagic and file(1) actually use is provided here; the rest
+ * (getopt_long, strlcpy, asprintf, getline, pread, *_r time functions...)
+ * comes from upstream's own replacement sources in src/.
+ */
+#ifndef FILE_WIN32_COMPAT_H
+#define FILE_WIN32_COMPAT_H
+
+#ifdef _MSC_VER
+
+#include <stddef.h>
+#include <stdint.h>
+#include <stdlib.h>
+#include <string.h>
+#include <io.h>
+#include <direct.h>
+#include <process.h>
+#include <sys/types.h>
+#include <sys/stat.h>
+
+/* ssize_t / mode_t / pid_t */
+#ifndef _SSIZE_T_DEFINED
+#define _SSIZE_T_DEFINED
+typedef intptr_t ssize_t;
+#endif
+#ifndef SSIZE_MAX
+# ifdef _WIN64
+#  define SSIZE_MAX INT64_MAX
+# else
+#  define SSIZE_MAX INT32_MAX
+# endif
+#endif
+typedef unsigned short mode_t;
+typedef int pid_t;
+typedef unsigned int uid_t;
+typedef unsigned int gid_t;
+
+/* stat(2) mode bits */
+#ifndef S_IFIFO
+# define S_IFIFO _S_IFIFO
+#endif
+/* No S_IFLNK / S_IFSOCK: fsmagic.c then skips lstat()/readlink(). */
+#ifndef S_IFBLK
+# define S_IFBLK 0x3000
+#endif
+#define S_ISREG(m)  (((m) & S_IFMT) == S_IFREG)
+#define S_ISDIR(m)  (((m) & S_IFMT) == S_IFDIR)
+#define S_ISCHR(m)  (((m) & S_IFMT) == S_IFCHR)
+#define S_ISFIFO(m) (((m) & S_IFMT) == S_IFIFO)
+#define S_ISBLK(m)  0
+#define S_ISLNK(m)  0
+#define S_ISSOCK(m) 0
+#ifndef S_IRUSR
+# define S_IRUSR _S_IREAD
+# define S_IWUSR _S_IWRITE
+# define S_IXUSR _S_IEXEC
+#endif
+#ifndef S_IRGRP
+# define S_IRGRP 0
+# define S_IWGRP 0
+# define S_IXGRP 0
+# define S_IROTH 0
+# define S_IWOTH 0
+# define S_IXOTH 0
+#endif
+#ifndef S_ISUID
+# define S_ISUID 0
+# define S_ISGID 0
+# define S_ISVTX 0
+#endif
+
+/* libmagic opens and reads everything as bytes. */
+#ifndef O_BINARY
+# define O_BINARY _O_BINARY
+#endif
+#ifndef O_NONBLOCK
+# define O_NONBLOCK 0
+#endif
+#ifndef O_NOCTTY
+# define O_NOCTTY 0
+#endif
+
+/* strings.h */
+#define strcasecmp  _stricmp
+#define strncasecmp _strnicmp
+
+/* setenv(3) for tests/test.c */
+static __inline int
+file_win32_setenv(const char *n, const char *v, int overwrite)
+{
+	if (!overwrite && getenv(n) != NULL)
+		return 0;
+	return _putenv_s(n, v) == 0 ? 0 : -1;
+}
+#define setenv(n, v, o) file_win32_setenv((n), (v), (o))
+#define tzset _tzset
+
+/* GCC attributes are not understood by MSVC. */
+#ifndef __attribute__
+# define __attribute__(x)
+#endif
+
+/* C99 restrict spelling used by some replacement sources. */
+#ifndef __restrict
+# define __restrict __restrict
+#endif
+
+#endif /* _MSC_VER */
+#endif /* FILE_WIN32_COMPAT_H */
