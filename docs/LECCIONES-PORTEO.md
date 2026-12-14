@@ -249,6 +249,23 @@ separa variables, así que el separador de rutas de Windows hay que escaparlo
    compilando los reemplazos en una librería estática aparte (`file_compat`) con
    `FILE_COMPAT_NO_VISIBILITY`. Así `file.exe` y `test.exe` tienen `getopt_long`
    aunque libmagic sea DLL y sólo exporte `magic_*`.
+5. **`with very long lines (532u)` en Windows de 64 bits.** `file.h` define
+   `SIZE_T_FORMAT` como `PRIu64` en `_WIN32`, pero el código lo usa como
+   modificador de longitud y le agrega la conversión: `"%" SIZE_T_FORMAT "u"`
+   queda `%lluu`. Lo mismo pasaba con `INT64_T_FORMAT` (`PRIi64` + `"x"`). Con
+   MSVC 2015 o posterior se usan `z`, `ll` y `j`, como en el resto de las
+   plataformas. Lección: **un macro de formato que termina en letra de
+   conversión no es intercambiable con uno de longitud**, aunque compile sin
+   avisos.
+6. **Tabs sin escapar.** `file.c` llama a `setlocale(LC_CTYPE, "")`, y con una
+   página de códigos de Windows `isprint('\t')` de MSVC da verdadero (también
+   para 0x80-0xff). `file_getbuffer()` no tiene `wcwidth` en Windows, así que
+   cae al `isprint` de un byte y copiaba las tabs tal cual en vez de `\011`.
+   glibc da falso para esos bytes en cualquier locale, y la salida de upstream
+   cuenta con eso. `win32/compat.h` reemplaza sólo `isprint` por el del
+   locale C. Con los dos arreglos, `file` y `file -k` sobre 760 archivos dan
+   exactamente la misma salida en Windows y en Linux. Los tests
+   `port_output_escapes_tab` y `port_output_size_t_format` fallan sin ellos.
 
 ## 7. Pendientes
 

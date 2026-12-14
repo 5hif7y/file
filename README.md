@@ -88,18 +88,18 @@ variable or pass `-m`.
 ## Status
 
 Upstream test suite (`tests/*.testfile` vs `*.result`, 86 tests) plus the port
-tests in `tests/port/` (POSIX regex semantics, and external decompression when
-`gzip` is found), run through `ctest`:
+tests in `tests/port/` (POSIX regex semantics, output escaping and number
+formats, and external decompression when `gzip` is found), run through `ctest`:
 
 | Toolchain                                      | libmagic | Result |
 |------------------------------------------------|----------|--------|
-| gcc 16.2, Linux (Arch, glibc)                  | static   | 90/90 |
-| gcc 16.2, Linux (Arch), bundled regex          | static   | 90/90 |
-| gcc 16.2, Linux (Arch, glibc)                  | shared   | 90/90 |
-| clang 23, Linux (Arch, glibc)                  | static   | 90/90 |
-| gcc 15.2, Linux (Alpine, musl)                 | static   | 90/90 |
-| MSVC 19.51 x64, Windows 10, bundled regex      | static   | 90/90 |
-| MSVC 19.51 x64, Windows 10, bundled regex      | DLL      | 90/90 |
+| gcc 16.2, Linux (Arch, glibc)                  | static   | 92/92 |
+| gcc 16.2, Linux (Arch), bundled regex          | static   | 92/92 |
+| gcc 16.2, Linux (Arch, glibc)                  | shared   | 92/92 |
+| clang 23, Linux (Arch, glibc)                  | static   | 92/92 |
+| gcc 15.2, Linux (Alpine, musl)                 | static   | 92/92 |
+| MSVC 19.51 x64, Windows 10, bundled regex      | static   | 92/92 |
+| MSVC 19.51 x64, Windows 10, bundled regex      | DLL      | 92/92 |
 
 What works on Windows:
 
@@ -165,6 +165,15 @@ bytes with the C locale's classes, which is how libmagic uses regexes
 * `src/fsmagic.c`: on Windows a link is checked for being broken by `stat()`ing
   the link itself, as on Linux, since its target can be `C:\x`, `..\x` or a
   POSIX path. `lstat`, `readlink`, `stat` and `open` come from `win32/posix.c`.
+* `src/file.h`: with MSVC, `SIZE_T_FORMAT`, `INT64_T_FORMAT` and
+  `INTMAX_T_FORMAT` are the C99 modifiers (`z`, `ll`, `j`). Upstream used
+  `PRIu64` there, a full conversion, and the code appends another letter, so
+  64-bit Windows printed `with very long lines (532u)`.
+* `win32/compat.h`: `isprint()` is the C locale one. After
+  `setlocale(LC_CTYPE, "")` MSVC treats `\t` and bytes 0x80-0xff as
+  printable, so tabs in descriptions came out raw instead of as `\011`. With
+  both changes `file` and `file -k` print the same as Linux on a 760-file
+  corpus.
 
 ## License
 
