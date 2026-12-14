@@ -1,0 +1,12 @@
+{
+  "name": "file-portable",
+  "version-string": "5.47",
+  "description": "file(1) and libmagic, CMake/MSVC portable fork",
+  "dependencies": [
+    { "name": "pcre2", "platform": "windows & !mingw" },
+    "zlib",
+    "bzip2",
+    "liblzma",
+    "zstd"
+  ]
+}
