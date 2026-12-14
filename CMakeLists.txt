@@ -328,7 +328,12 @@ add_custom_command(
   OUTPUT ${MAGIC_MGC}
   COMMAND ${CMAKE_COMMAND} -E rm -rf ${MAGIC_STAGE}
   COMMAND ${CMAKE_COMMAND} -E make_directory ${MAGIC_STAGE}
-  COMMAND ${CMAKE_COMMAND} -E copy ${MAGIC_FRAGMENTS} ${MAGIC_STAGE}
+  # Copy the directory, not the ~350 file names: on Windows that command
+  # line passes 32 KB (CreateProcess's limit) once the checkout path is long.
+  COMMAND ${CMAKE_COMMAND} -E copy_directory
+          ${CMAKE_CURRENT_SOURCE_DIR}/magic/Magdir ${MAGIC_STAGE}
+  COMMAND ${CMAKE_COMMAND} -E copy ${CMAKE_CURRENT_SOURCE_DIR}/magic/Header
+          ${CMAKE_CURRENT_SOURCE_DIR}/magic/Localstuff ${MAGIC_STAGE}
   COMMAND $<TARGET_FILE:file> -C -m magic
   COMMAND ${CMAKE_COMMAND} -E rm -rf ${MAGIC_STAGE}
   WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}
