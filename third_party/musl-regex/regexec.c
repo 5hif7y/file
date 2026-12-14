@@ -231,7 +231,7 @@ tre_tnfa_run_parallel(const tre_tnfa_t *tnfa, const void *string,
     pbytes = sizeof(*reach_pos) * tnfa->num_states;
     xbytes = sizeof(regoff_t) * num_tags;
     total_bytes =
-      (sizeof(long) - 1) * 4 /* for alignment paddings */
+      (sizeof(void *) - 1) * 4 /* for alignment paddings (file: was long) */
       + (rbytes + xbytes * tnfa->num_states) * 2 + tbytes + pbytes;
 
     /* Allocate the memory. */
@@ -994,7 +994,8 @@ tre_fill_pmatch(size_t nmatch, regmatch_t pmatch[], int cflags,
 
 int
 regexec(const regex_t *restrict preg, const char *restrict string,
-	  size_t nmatch, regmatch_t pmatch[restrict], int eflags)
+	  size_t nmatch, regmatch_t *restrict pmatch, int eflags)
+/* file: was regmatch_t pmatch[restrict], which MSVC does not accept. */
 {
   tre_tnfa_t *tnfa = (void *)preg->TRE_REGEX_T_FIELD;
   reg_errcode_t status;

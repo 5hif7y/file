@@ -30,12 +30,31 @@
 */
 
 #include <regex.h>
+
+/* file: musl marks internal symbols with a visibility attribute; here they are
+   just prefixed (__tre_mem_*) and kept in a static library. */
+#ifndef hidden
+#define hidden
+#endif
+
+#include <stdint.h>
+
+/* file: from musl's <limits.h>; not every C library has them. */
+#ifndef CHARCLASS_NAME_MAX
+#define CHARCLASS_NAME_MAX 14
+#endif
+#ifndef RE_DUP_MAX
+#define RE_DUP_MAX 255
+#endif
 #include <wchar.h>
 #include <wctype.h>
 
 #undef  TRE_MBSTATE
 
+/* file: only if the build has not defined it already */
+#ifndef NDEBUG
 #define NDEBUG
+#endif
 
 #define TRE_REGEX_T_FIELD __opaque
 typedef int reg_errcode_t;
@@ -46,39 +65,96 @@ typedef wchar_t tre_char_t;
 
 #define elementsof(x)	( sizeof(x) / sizeof(x[0]) )
 
-#define tre_mbrtowc(pwc, s, n, ps) (mbtowc((pwc), (s), (n)))
+/*
+ * file: libmagic runs every regex in the C locale (file_regcomp() and
+ * file_regexec() in src/funcs.c switch to it), so this copy works on bytes
+ * with the C locale's ASCII classes, whatever the C library: glibc's
+ * mbtowc() rejects bytes >= 0x80 in the C locale (no match on binary
+ * data), MSVC's iswalpha() says yes to Latin-1 letters. A byte is a
+ * character 0..255, as in glibc's own regex in single-byte locales.
+ * (musl's C locale maps bytes >= 0x80 to 0xDF80+b instead; same matches.)
+ */
+#include <ctype.h>
+#include <string.h>
 
-/* Wide characters. */
+static inline int
+file_tre_mbtowc(wchar_t *pwc, const char *s)
+{
+	*pwc = (wchar_t)(unsigned char)*s;
+	return *s != 0;
+}
+#undef mbtowc
+#define mbtowc(pwc, s, n) file_tre_mbtowc((pwc), (s))
+#define tre_mbrtowc(pwc, s, n, ps) file_tre_mbtowc((pwc), (s))
+
 typedef wint_t tre_cint_t;
-#define TRE_CHAR_MAX 0x10ffff
+#define TRE_CHAR_MAX 0xff
 
-#define tre_isalnum iswalnum
-#define tre_isalpha iswalpha
-#define tre_isblank iswblank
-#define tre_iscntrl iswcntrl
-#define tre_isdigit iswdigit
-#define tre_isgraph iswgraph
-#define tre_islower iswlower
-#define tre_isprint iswprint
-#define tre_ispunct iswpunct
-#define tre_isspace iswspace
-#define tre_isupper iswupper
-#define tre_isxdigit iswxdigit
+#define FILE_TRE_ASCII(f, c) ((unsigned long)(c) < 0x80 && f((int)(c)))
+#define tre_isalnum(c)  FILE_TRE_ASCII(isalnum, c)
+#define tre_isalpha(c)  FILE_TRE_ASCII(isalpha, c)
+#define tre_isblank(c)  ((c) == ' ' || (c) == '\t')
+#define tre_iscntrl(c)  FILE_TRE_ASCII(iscntrl, c)
+#define tre_isdigit(c)  FILE_TRE_ASCII(isdigit, c)
+#define tre_isgraph(c)  FILE_TRE_ASCII(isgraph, c)
+#define tre_islower(c)  FILE_TRE_ASCII(islower, c)
+#define tre_isprint(c)  FILE_TRE_ASCII(isprint, c)
+#define tre_ispunct(c)  FILE_TRE_ASCII(ispunct, c)
+#define tre_isspace(c)  FILE_TRE_ASCII(isspace, c)
+#define tre_isupper(c)  FILE_TRE_ASCII(isupper, c)
+#define tre_isxdigit(c) FILE_TRE_ASCII(isxdigit, c)
 
-#define tre_tolower towlower
-#define tre_toupper towupper
+#define tre_tolower(c) ((unsigned long)(c) < 0x80 ? \
+    (tre_cint_t)tolower((int)(c)) : (tre_cint_t)(c))
+#define tre_toupper(c) ((unsigned long)(c) < 0x80 ? \
+    (tre_cint_t)toupper((int)(c)) : (tre_cint_t)(c))
 #define tre_strlen  wcslen
 
-/* Use system provided iswctype() and wctype(). */
-typedef wctype_t tre_ctype_t;
-#define tre_isctype iswctype
-#define tre_ctype   wctype
+/* The POSIX classes of the C locale, by name ([[:alpha:]]); 0 = unknown. */
+typedef int tre_ctype_t;
+
+static inline tre_ctype_t
+tre_ctype(const char *name)
+{
+	static const char names[][7] = { "alnum", "alpha", "blank", "cntrl",
+	    "digit", "graph", "lower", "print", "punct", "space", "upper",
+	    "xdigit" };
+	int i;
+
+	for (i = 0; i < (int)(sizeof(names) / sizeof(names[0])); i++)
+		if (strcmp(name, names[i]) == 0)
+			return i + 1;
+	return 0;
+}
+
+static inline int
+tre_isctype(tre_cint_t c, tre_ctype_t class)
+{
+	switch (class) {
+	case 1: return tre_isalnum(c);
+	case 2: return tre_isalpha(c);
+	case 3: return tre_isblank(c);
+	case 4: return tre_iscntrl(c);
+	case 5: return tre_isdigit(c);
+	case 6: return tre_isgraph(c);
+	case 7: return tre_islower(c);
+	case 8: return tre_isprint(c);
+	case 9: return tre_ispunct(c);
+	case 10: return tre_isspace(c);
+	case 11: return tre_isupper(c);
+	case 12: return tre_isxdigit(c);
+	default: return 0;
+	}
+}
 
 /* Returns number of bytes to add to (char *)ptr to make it
    properly aligned for the type. */
+/* file: musl aligns to `long', which is pointer-sized on LP64 only. On
+   LLP64 (Win64) long is 4 bytes, so align to a pointer instead; the
+   buffers carved this way hold pointers. Same result on LP64. */
 #define ALIGN(ptr, type) \
-  ((((long)ptr) % sizeof(type)) \
-   ? (sizeof(type) - (((long)ptr) % sizeof(type))) \
+  ((((uintptr_t)(ptr)) % sizeof(void *)) \
+   ? (sizeof(void *) - (((uintptr_t)(ptr)) % sizeof(void *))) \
    : 0)
 
 #undef MAX
