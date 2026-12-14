@@ -84,30 +84,41 @@ variable or pass `-m`.
 
 ## Status
 
-Upstream test suite (`tests/*.testfile` vs `*.result`, 86 tests) run through `ctest`:
+Upstream test suite (`tests/*.testfile` vs `*.result`, 86 tests) plus two port
+tests for external decompression (`tests/port/`, registered when `gzip` is
+found), run through `ctest`:
 
 | Toolchain                                      | libmagic | Result |
 |------------------------------------------------|----------|--------|
-| gcc 16.2, Linux (Arch, glibc)                  | static   | 86/86 |
-| gcc 16.2, Linux (Arch, glibc)                  | shared   | 86/86 |
-| clang 23, Linux (Arch, glibc)                  | static   | 86/86 |
+| gcc 16.2, Linux (Arch, glibc)                  | static   | 88/88 |
+| gcc 16.2, Linux (Arch, glibc)                  | shared   | 88/88 |
+| clang 23, Linux (Arch, glibc)                  | static   | 88/88 |
 | gcc 15.2, Linux (Alpine, musl)                 | static   | 86/86 |
-| MSVC 19.51 x64, Windows 10 (vcpkg, PCRE2)      | static   | 86/86 |
-| MSVC 19.51 x64, Windows 10 (vcpkg, PCRE2)      | DLL      | 86/86 |
+| MSVC 19.51 x64, Windows 10 (vcpkg, PCRE2)      | static   | 88/88 |
+| MSVC 19.51 x64, Windows 10 (vcpkg, PCRE2)      | DLL      | 88/88 |
 
 What works on Windows:
 
 * identification of files, directories and stdin (`file -`), `-i`/`--mime`, `-k`, `-e`…;
 * compiling the database (`file -C`) and loading it from a file or a directory;
-* `-z` with the built-in decompressors (gzip/zlib, bzip2, xz, zstd);
+* `-z` with the built-in decompressors (gzip/zlib, bzip2, xz, zstd) and with
+  external ones run through `CreateProcess` (`gzip -cd` for `.Z`/pack/LZH,
+  `lzip`, `lz4`, `lrzip`...), looked up in `PATH` only, never in the current
+  directory. As on Linux, a missing program is reported in the output, e.g.
+  ``ERROR:[lz4: Cannot run `lz4', not found in PATH]``. `.Z` files are tried
+  with `gzip` and then `uncompress`, like upstream: without an `uncompress`
+  in `PATH` the second attempt adds such an error after the result;
+* symbolic links, directory links and junctions (`mklink`, `mklink /D`,
+  `mklink /J`) and the symlinks WSL creates (`ln -s` on an NTFS drive):
+  `symbolic link to ...`, `broken symbolic link to ...`, `inode/symlink`, and
+  `-L` follows them (WSL links included, with `/mnt/<drive>/` targets);
+  AF_UNIX socket files are reported as `socket`;
 * regex magic through PCRE2's POSIX API.
 
 Limitations on Windows:
 
-* **external decompressors** (`-z` on formats that need running `lzip`,
-  `lrzip`, `compress`, etc.) aren't available, because they need `fork`/`exec`.
-  libmagic reports `External decompressor ... is not supported on this platform`;
-* **symlinks** aren't reported (no `lstat`/`readlink`): `-h`/`-L` behave the same;
+* a WSL symlink whose target is an absolute Linux path outside `/mnt/<drive>/`
+  (say `/etc/passwd`) can't be followed and is reported as broken;
 * no **seccomp/landlock** sandboxing (`-S` does nothing);
 * regex runs on PCRE, which is not strictly POSIX ERE (it picks the leftmost
   alternative rather than the longest match). The upstream suite doesn't hit
@@ -123,7 +134,13 @@ Limitations on Windows:
 * `src/softmagic.c`: backport of upstream commit `fbac7e72`, which fixes a
   regression that broke relative continuations (62/86 tests failed without it).
 * `src/compress.c`, `src/funcs.c`, `src/file.h`: `-z` with the built-in
-  decompressors no longer requires `fork` (`FILE_ZMAGIC_NOFORK`).
+  decompressors no longer requires `fork` (`FILE_ZMAGIC_NOFORK`); on Windows
+  the external ones run through `win32/spawn.c` (`CreateProcess`). Unlike
+  upstream, the text a failing decompressor writes to stderr is kept: upstream
+  passes the stdout length to `filter_error()` and prints an empty message.
+* `src/fsmagic.c`: on Windows a link is checked for being broken by `stat()`ing
+  the link itself, as on Linux, since its target can be `C:\x`, `..\x` or a
+  POSIX path. `lstat`, `readlink`, `stat` and `open` come from `win32/posix.c`.
 
 ## License
 

@@ -43,8 +43,8 @@ pasada a `#cmakedefine`.
 | `getopt`/`getopt_long` | `file.c`, `tests/test.c` | `src/getopt_long.c` de upstream (define `getopt` también, con `REPLACE_GETOPT`) |
 | `ssize_t`, `S_ISREG`/`S_ISDIR`/…, `strcasecmp`, `setenv`, `tzset` | varios | `win32/compat.h`, forzado con `/FI` |
 | `<dirent.h>` (`opendir`/`readdir`) | `apprentice.c` (`file -C -m dir`, cargar un directorio de magia) | `win32/dirent.h` sobre `FindFirstFileA`. El orden no importa porque apprentice ordena los nombres con `qsort` |
-| `lstat`/`readlink`/`S_IFLNK` | `fsmagic.c` | **no** definir `S_IFLNK`: el código ya está bajo `#ifdef S_IFLNK` y cae a `stat()` |
-| `fork`/`vfork`/`posix_spawnp`/`pipe`/`waitpid`/`sigaction(SIGPIPE)` | `compress.c` (descompresores externos) | ver §3: se mantienen los descompresores integrados y los externos dan error limpio |
+| `lstat`/`readlink`/`S_IFLNK` | `fsmagic.c` | `win32/posix.c` sobre reparse points: symlinks NT, junctions y symlinks de WSL; ver §3b |
+| `fork`/`vfork`/`posix_spawnp`/`pipe`/`waitpid`/`sigaction(SIGPIPE)` | `compress.c` (descompresores externos) | `win32/spawn.c` con `CreateProcess`; ver §3 y §3a |
 | `mmap` | `apprentice.c` con `QUICK` | no definir `QUICK` |
 | `DllMain` en `magic.c` | build estático | definir `BUILD_AS_WINDOWS_STATIC_LIBARAY` (sic, el typo es de upstream) cuando libmagic es estática |
 | visibilidad de símbolos (`file_public` = `__declspec(dllexport)`) | `file.h` | `magic.h` declara la API **sin** `dllexport` y MSVC rechaza el cambio de linkage (C2375). Se apaga `HAVE_VISIBILITY` en Windows y se exporta con un `.def` generado desde `magic.h.in` |
@@ -79,11 +79,81 @@ Cambio mínimo (`FILE_ZMAGIC_NOFORK`, definido por CMake cuando no hay `fork`):
 * lo que es sólo de procesos (`sigaction(SIGPIPE)`, `closefd`, `handledesc`,
   `writechild`, `filter_error`, la mitad externa de `uncompressbuf`) queda bajo
   `HAVE_FORK`;
-* sin fork, un formato que necesita un descompresor externo (lzip, lrzip,
-  compress…) devuelve `External decompressor ... is not supported on this platform`.
+* sin fork y fuera de Windows, un formato que necesita un descompresor externo
+  (lzip, lrzip, compress…) devuelve `External decompressor ... is not
+  supported on this platform`. En Windows lo corre `win32/spawn.c` (§3a).
 
 Se validó también en Linux forzando `-DHAVE_FORK=0 -DHAVE_POSIX_SPAWNP=0`
 (86/86, y `-z` funciona con gz/xz/bz2/zst).
+
+### 3a. Descompresores externos con `CreateProcess`
+
+`uncompressbuf()` en POSIX hace cuatro cosas, y cada una tiene su equivalente:
+
+| POSIX | Windows (`win32/spawn.c`) |
+|---|---|
+| `pipe` con `O_CLOEXEC` (un hijo lanzado por *otro* hilo no debe heredar nuestros pipes, si no el decompresor nunca ve EPIPE) | `CreatePipe` heredable, `SetHandleInformation` para que nuestro extremo no lo sea, y `PROC_THREAD_ATTRIBUTE_HANDLE_LIST`: el hijo hereda **sólo** sus tres handles estándar |
+| `posix_spawnp`/`execvp` (busca en `PATH`) | búsqueda propia en `PATH` (+ `.exe`). `CreateProcess` y `SearchPath` buscan **primero en el directorio actual**: un `gzip.exe` al lado del archivo examinado se ejecutaría. Se arma la línea de comandos con las reglas de comillas del CRT de Microsoft |
+| stdin = el archivo (`dup2` del fd, `lseek` a 0) | `DuplicateHandle` heredable de `_get_osfhandle(fd)` tras `_lseek` |
+| stdin = buffer (`magic_buffer`, sin fd): un segundo `fork` escribe mientras el padre lee, para que los dos pipes no se llenen | un hilo escritor |
+| leer stdout y después stderr | stdout en el hilo principal y stderr en otro hilo (si el hijo llena stderr mientras leemos stdout, se bloquearía) |
+| al llegar a `bytes_max`, cerrar stdout: el hijo muere por SIGPIPE | cerrar el handle: el `WriteFile` del hijo falla (`ERROR_NO_DATA`) y termina. Si no termina en 5 s, `TerminateProcess` |
+| `waitpid` | `WaitForSingleObject` sobre el proceso, y después sobre los hilos |
+
+Se mantiene la semántica de upstream: si el hijo escribió algo en stderr y
+la salida no llenó el buffer, es un error y `filter_error()` lo resume. En
+el camino hay un bug de upstream: le pasa a `filter_error()` la longitud de
+stdout (casi siempre 0) en lugar de la de stderr, así que en Linux el error
+queda vacío (`ERROR:[lz4: ]`). La versión de Windows usa la longitud correcta.
+
+Otra rareza de upstream que se conserva: `.Z` aparece **dos veces** en la
+tabla `compr[]` (`gzip -cd` y `uncompress -c`) y el bucle de `file_zmagic()`
+no corta tras el primer éxito. Con los dos instalados, Linux imprime el
+resultado dos veces. Si falta `uncompress`, Linux agrega
+`ERROR:[uncompress: Wait failed, No child processes]` y Windows agrega
+``ERROR:[uncompress: Cannot run `uncompress', not found in PATH]``.
+
+Los tests `tests/port/` (`port_zmagic_external_file` y
+`port_zmagic_external_buffer`) cubren los dos caminos de stdin con un `.Z`
+de 34 KB (más grande que un buffer de pipe) y pasan en Linux y en Windows.
+Para generar el `.Z` sin `compress(1)` alcanza un LZW de ~40 líneas en
+Python. Hay un detalle: al crecer el ancho de código, `compress` rellena el
+grupo de 8 códigos en curso.
+
+### 3b. Symlinks: reparse points
+
+En Windows no hay `S_IFLNK`: un link es un *reparse point* con una etiqueta.
+`win32/posix.c` reconoce:
+
+* `IO_REPARSE_TAG_SYMLINK` (`mklink`, `mklink /D`; crearlos pide privilegio o
+  modo desarrollador);
+* `IO_REPARSE_TAG_MOUNT_POINT` (junctions, `mklink /J`, sin privilegios);
+* `IO_REPARSE_TAG_LX_SYMLINK`: lo que crea `ln -s` de **WSL** sobre NTFS.
+  Windows no puede abrirlos: `CreateFile` falla. El destino es una ruta POSIX
+  en UTF-8;
+* `IO_REPARSE_TAG_AF_UNIX` → `S_IFSOCK`.
+
+Otras etiquetas (placeholders de OneDrive, dedup, alias de apps) son
+archivos para el usuario y van a `stat()`.
+
+* `lstat`: `GetFileAttributes` + `FindFirstFile`. `dwReserved0` trae la
+  etiqueta sin seguir el link.
+* `readlink`: `DeviceIoControl(FSCTL_GET_REPARSE_POINT)` con
+  `FILE_FLAG_OPEN_REPARSE_POINT`. `REPARSE_DATA_BUFFER` está en `ntifs.h` (del
+  DDK) y hay que declararlo a mano. Se devuelve el *PrintName*, que es lo que
+  el usuario le dio a `mklink`; si no hay, el *SubstituteName* sin el
+  prefijo `\??\`.
+* `stat` y `open` que siguen también los links de WSL (hasta 40 saltos, con
+  `ELOOP`). Los destinos `/mnt/<letra>/...` se traducen a `<letra>:/...`.
+  Son macros *function-like* en `compat.h` (`#define stat(p, s)`), así que
+  `struct stat` queda intacto; `open` es variádica (`#define open(...)`).
+* `fsmagic.c` usa en Windows la misma rama que Linux para detectar un link
+  roto: `stat()` del propio link, en vez de reconstruir la ruta del destino.
+  En Windows el destino puede ser `C:\x`, `..\x` o una ruta POSIX, y el
+  `*buf == '/'` de upstream no sirve.
+
+Así `-h`/`-L` y `-i` (`inode/symlink`) se comportan como en Linux, incluso
+con links rotos y bucles.
 
 ## 4. `magic.mgc` con el propio `file -C`
 
@@ -137,10 +207,6 @@ separa variables, así que el separador de rutas de Windows hay que escaparlo
 
 ## 7. Pendientes
 
-* Descompresores externos en Windows con `CreateProcess` + pipes anónimos
-  (reemplazar `fork`/`posix_spawnp` en `uncompressbuf`).
-* Symlinks en Windows (`GetFileAttributes` + `FILE_ATTRIBUTE_REPARSE_POINT`,
-  `GetFinalPathNameByHandle`).
 * `-z` sobre gzip/bzip2 muestra una descripción exterior rara (por ejemplo
   `unknown method ... 1974` para gzip). **Pasa igual en Linux con fork**: es de
   upstream en este snapshot y no se tocó. Revisar contra upstream actual.
