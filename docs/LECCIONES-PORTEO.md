@@ -38,7 +38,7 @@ pasada a `#cmakedefine`.
 
 | Supuesto POSIX | Dónde | Solución en MSVC |
 |---|---|---|
-| `<regex.h>` (POSIX ERE: `regcomp`/`regexec` con `REG_EXTENDED`, `REG_ICASE`, `REG_NEWLINE`, `REG_NOSUB`, `REG_STARTEND`) | `file.h` (`typedef regex_t file_regex_t`), `funcs.c`, `softmagic.c`, `apprentice.c` | `win32/regex.h` → `#include <pcre2posix.h>` (vcpkg `pcre2`). `pcre2posix.h` (10.49 en vcpkg) mapea `regcomp` → `pcre2_regcomp` & co. con macros, así que el código no cambia |
+| `<regex.h>` (POSIX ERE: `regcomp`/`regexec` con `REG_EXTENDED`, `REG_ICASE`, `REG_NEWLINE`, `REG_NOSUB`, `REG_STARTEND`) | `file.h` (`typedef regex_t file_regex_t`), `funcs.c`, `softmagic.c`, `apprentice.c` | regex de musl 1.2.5 (derivado de TRE) vendorizado en `third_party/musl-regex`, con semántica de bytes en locale C; PCRE2 queda como opción (`FILE_REGEX=pcre2`). Ver la sección siguiente |
 | `<unistd.h>` | casi todos los `.c` | `win32/unistd.h` mínimo: `io.h`/`process.h`, `STDIN_FILENO`, `R_OK`, `getopt` declarado, `pipe` → `_pipe` |
 | `getopt`/`getopt_long` | `file.c`, `tests/test.c` | `src/getopt_long.c` de upstream (define `getopt` también, con `REPLACE_GETOPT`) |
 | `ssize_t`, `S_ISREG`/`S_ISDIR`/…, `strcasecmp`, `setenv`, `tzset` | varios | `win32/compat.h`, forzado con `/FI` |
@@ -54,15 +54,60 @@ porque el check no ve `win32/` en el include path. Hay que forzar
 `HAVE_UNISTD_H=1`. Si no, los `#ifdef HAVE_UNISTD_H` no incluyen el shim y
 faltan `R_OK`/`STDIN_FILENO`.
 
-### Regex: PCRE2 frente a un regex vendorizado
+### Regex: PCRE2 frente al regex de musl, medidos
 
-Se eligió `pcre2` de vcpkg con su API POSIX: se mantiene, ya está en vcpkg y
-expone exactamente la API que usa libmagic (incluido `REG_STARTEND`). El costo
-es semántico: PCRE no es POSIX ERE. Toma la alternativa más a la izquierda y no
-la más larga, y algunos escapes difieren. Ningún test de upstream lo nota (los
-86 pasan), pero una regla de `Magdir` que dependa de *leftmost-longest* podría
-dar otro resultado en Windows. La alternativa con semántica fiel sería
-vendorizar el regex de musl (derivado de TRE, licencia MIT).
+El primer port usó el wrapper POSIX de `pcre2` (vcpkg). Pasaba los 86 tests,
+así que parecía suficiente. Después se compararon las dos opciones con un
+arnés que no depende de los tests:
+
+1. Se extraen de `magic.mgc` las **367 regex reales** (un programa chico que
+   enlaza libmagic, recorre `ms->mlist` y vuelca las entradas `FILE_REGEX`
+   con su flag `/c`).
+2. Cada una se compila como lo hace `softmagic.c`
+   (`REG_EXTENDED|REG_NEWLINE[|REG_ICASE]`) y se corre sobre los primeros
+   8 KB de 760 archivos: los tests, `src/`, `Magdir`, scripts de `/usr/bin` y
+   `/etc`. Son 278.920 casos.
+3. La referencia es glibc, la plataforma de upstream. Se compara
+   *match/no match* y offsets.
+
+Resultados:
+
+* **PCRE2**: 25 regex dan otro resultado en 8.789 casos. Hay dos causas.
+  * Alternación *leftmost-first* en vez de *leftmost-longest*: `a|ab` sobre
+    `ab` da `0:1`.
+  * Con `REG_NEWLINE`, POSIX dice que `[^x]` no matchea `\n`, y PCRE2 lo
+    ignora. Las regex de `Magdir` que cuentan campos (`^([^\t]+\t){11}`, SAM
+    en `bioinformatics`) cruzan líneas.
+
+  La diferencia llega a la salida: un SAM de 11 columnas sin campos opcionales
+  es `ASCII text` para upstream y `Sequence Alignment/Map (SAM)` con PCRE2
+  (`tests/port/sam-11-columns.sam`).
+* **musl/TRE tal cual, en Linux**: falla en todo archivo binario. Usa
+  `mbtowc()`, y en el locale C de glibc `mbtowc()` **rechaza** los bytes
+  ≥ 0x80, así que `regexec` devuelve *no match*. En musl no pasa, porque su
+  locale C mapea esos bytes a 0xDF80+b. En MSVC pasa otra cosa: `iswalpha(0xE9)`
+  es verdadero en locale C (tabla Latin-1). Conclusión: el regex vendorizado
+  no puede depender del `ctype`/`wchar` del sistema.
+* **musl/TRE con semántica de bytes** (`tre.h`: un byte es un carácter 0..255
+  y las clases son las ASCII del locale C, que es lo que hace el regex de
+  glibc en locales de un byte): **idéntico a glibc en los 278.920 casos**, en
+  Linux y en Windows. Sólo difiere en extensiones GNU que POSIX no define y
+  que `Magdir` no usa (`x{,3}`, `\d`, backreferences en ERE).
+
+Y un bug de porte encontrado en el camino: TRE alinea sus buffers internos
+con `ALIGN(ptr, long)` y reserva padding con `sizeof(long)`. En LP64 `long`
+mide lo mismo que un puntero; en **Win64 (LLP64) mide 4 bytes**. Los
+buffers guardan punteros, así que quedaban desalineados y el padding no
+alcanzaba. MSVC lo avisó como C4311 (truncamiento puntero→`long`). Se alinea
+a `sizeof(void *)`.
+
+Costo: TRE es un poco más lento que PCRE2 (`file` sobre los 760 archivos:
+2,6 s contra 2,45 s en Windows). A cambio, el `file.exe` estático pesa 474 KB
+en vez de 750 KB, no hay dependencia externa y la semántica es la de
+upstream. Por eso TRE es el default (`FILE_REGEX=auto` → `system` si hay
+`<regex.h>`, si no `bundled`) y PCRE2 queda como feature opcional de vcpkg.
+`tests/port/regex_posix.c` fija la semántica: con `FILE_REGEX=pcre2` el test
+se registra con `WILL_FAIL`, como recordatorio.
 
 ## 3. Descompresión sin `fork`
 
@@ -217,5 +262,3 @@ separa variables, así que el separador de rutas de Windows hay que escaparlo
   tiene más correcciones en `softmagic.c` y `compress.c`.
 * Cross-compilación (`file` del host para `-C`) y MinGW (no probado; upstream
   usa `libgnurx` ahí).
-* Evaluar el regex de musl/TRE vendorizado si aparece una regla que dependa de
-  la semántica POSIX *leftmost-longest*.

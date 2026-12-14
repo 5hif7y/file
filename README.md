@@ -27,6 +27,7 @@ Options:
 | `FILE_ENABLE_BZLIB`  | `ON`    | Built-in bzip2 decompression, if bzip2 is found |
 | `FILE_ENABLE_XZLIB`  | `ON`    | Built-in xz/lzma decompression, if liblzma is found |
 | `FILE_ENABLE_ZSTD`   | `ON`    | Built-in zstd decompression, if zstd is found |
+| `FILE_REGEX`         | `auto`  | Regex backend: `system` (the C library's `<regex.h>`), `bundled` (musl's POSIX regex in [`third_party/musl-regex`](third_party/musl-regex)), `pcre2` (PCRE2's POSIX wrapper), or `auto`: system if there is one, else bundled |
 | `FILE_BUILD_TESTS`   | `ON`    | Build the test driver and register the upstream tests |
 
 The compression libraries are optional: when one isn't found, the build
@@ -53,8 +54,8 @@ Use clang with `-DCMAKE_C_COMPILER=clang`. To install:
 
 Requirements: Visual Studio 2022 or newer with the C++ workload, CMake ≥ 3.16
 and [vcpkg](https://github.com/microsoft/vcpkg). The dependencies are listed
-in [`vcpkg.json`](vcpkg.json) (manifest mode). `pcre2` is required on Windows
-because MSVC has no `<regex.h>`; the compression libraries are optional.
+in [`vcpkg.json`](vcpkg.json) (manifest mode); all of them are optional.
+MSVC has no `<regex.h>`, so the bundled POSIX regex is used.
 
 ```powershell
 git clone https://github.com/microsoft/vcpkg C:\path\to\vcpkg
@@ -68,7 +69,9 @@ ctest --test-dir build -C Release -j8
 .\build\Release\file.exe .\build\Release\file.exe
 ```
 
-With Visual Studio 2026, use `-G "Visual Studio 18 2026"`. The
+With Visual Studio 2026, use `-G "Visual Studio 18 2026"`. To use PCRE2 instead
+of the bundled regex, add `-DFILE_REGEX=pcre2 -DVCPKG_MANIFEST_FEATURES=pcre2`
+(not recommended: see below). The
 `x64-windows-static-md` triplet links the dependencies statically, so
 `file.exe` needs only the system and VC++ runtime DLLs. With `x64-windows`, the dependency DLLs
 must sit next to `file.exe`.
@@ -84,18 +87,19 @@ variable or pass `-m`.
 
 ## Status
 
-Upstream test suite (`tests/*.testfile` vs `*.result`, 86 tests) plus two port
-tests for external decompression (`tests/port/`, registered when `gzip` is
-found), run through `ctest`:
+Upstream test suite (`tests/*.testfile` vs `*.result`, 86 tests) plus the port
+tests in `tests/port/` (POSIX regex semantics, and external decompression when
+`gzip` is found), run through `ctest`:
 
 | Toolchain                                      | libmagic | Result |
 |------------------------------------------------|----------|--------|
-| gcc 16.2, Linux (Arch, glibc)                  | static   | 88/88 |
-| gcc 16.2, Linux (Arch, glibc)                  | shared   | 88/88 |
-| clang 23, Linux (Arch, glibc)                  | static   | 88/88 |
-| gcc 15.2, Linux (Alpine, musl)                 | static   | 86/86 |
-| MSVC 19.51 x64, Windows 10 (vcpkg, PCRE2)      | static   | 88/88 |
-| MSVC 19.51 x64, Windows 10 (vcpkg, PCRE2)      | DLL      | 88/88 |
+| gcc 16.2, Linux (Arch, glibc)                  | static   | 90/90 |
+| gcc 16.2, Linux (Arch), bundled regex          | static   | 90/90 |
+| gcc 16.2, Linux (Arch, glibc)                  | shared   | 90/90 |
+| clang 23, Linux (Arch, glibc)                  | static   | 90/90 |
+| gcc 15.2, Linux (Alpine, musl)                 | static   | 90/90 |
+| MSVC 19.51 x64, Windows 10, bundled regex      | static   | 90/90 |
+| MSVC 19.51 x64, Windows 10, bundled regex      | DLL      | 90/90 |
 
 What works on Windows:
 
@@ -113,24 +117,44 @@ What works on Windows:
   `symbolic link to ...`, `broken symbolic link to ...`, `inode/symlink`, and
   `-L` follows them (WSL links included, with `/mnt/<drive>/` targets);
   AF_UNIX socket files are reported as `socket`;
-* regex magic through PCRE2's POSIX API.
+* regex magic with POSIX semantics, through the bundled musl regex (see
+  below).
 
 Limitations on Windows:
 
 * a WSL symlink whose target is an absolute Linux path outside `/mnt/<drive>/`
   (say `/etc/passwd`) can't be followed and is reported as broken;
 * no **seccomp/landlock** sandboxing (`-S` does nothing);
-* regex runs on PCRE, which is not strictly POSIX ERE (it picks the leftmost
-  alternative rather than the longest match). The upstream suite doesn't hit
-  this difference;
 * `magic.mgc` produced by MSVC isn't byte-identical to the glibc one. The
   sort order of DER entries with equal strength depends on `qsort`; the
   results are the same.
 
+## Regex backend: bundled musl/TRE vs PCRE2
+
+MSVC has no `<regex.h>`. Both candidates were measured on the 367 regexes of
+the magic database, each run over 760 files (the test suite, the sources,
+`Magdir`, Linux scripts and `/etc` files), against glibc as the reference:
+
+|                                   | bundled musl/TRE | PCRE2 POSIX wrapper |
+|-----------------------------------|------------------|---------------------|
+| same result as glibc (278,920 cases) | all           | 25 regexes differ in 8,789 cases |
+| alternation                       | leftmost-longest (POSIX) | leftmost-first |
+| `[^x]` under `REG_NEWLINE`        | excludes newline (POSIX) | matches newline |
+| `file` on the 760 files, Windows  | 2.6 s            | 2.45 s              |
+| `file.exe` size (static)          | 474 KB           | 750 KB              |
+| dependency                        | none (in tree)   | vcpkg `pcre2`       |
+
+The difference shows in real output: a SAM file without optional fields
+(`tests/port/sam-11-columns.sam`) is plain `ASCII text` to upstream, but
+`Sequence Alignment/Map (SAM)` with PCRE2, because `^[!-?A-~]{1,255}(\t[^\t]+){11}`
+runs across lines. The bundled regex is therefore the default; it works on
+bytes with the C locale's classes, which is how libmagic uses regexes
+(details in [`third_party/musl-regex/README.md`](third_party/musl-regex/README.md)).
+
 ## Differences from upstream
 
-* Added `CMakeLists.txt`, `cmake/config.h.cmake`, `vcpkg.json` and the
-  `win32/` shims. The autotools build is untouched and still works.
+* Added `CMakeLists.txt`, `cmake/config.h.cmake`, `vcpkg.json`, the
+  `win32/` shims and `third_party/musl-regex`. The autotools build is untouched and still works.
 * `src/softmagic.c`: backport of upstream commit `fbac7e72`, which fixes a
   regression that broke relative continuations (62/86 tests failed without it).
 * `src/compress.c`, `src/funcs.c`, `src/file.h`: `-z` with the built-in
