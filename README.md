@@ -1,59 +1,130 @@
 # Portable File Utility (CMake Build)
 
-This repository is a **portable fork** of the original `file` project.
+This repository is a **portable fork** of the original [`file`](https://github.com/file/file)
+project (file(1) and libmagic, version 5.47). It adds a **CMake** build that
+works with GNU toolchains (gcc, clang) on Linux and with **native MSVC** on
+Windows: no Cygwin or MSYS.
 
-The goal of this fork is to provide a **clean, modern and portable build system**
-based on **CMake**, allowing the project to be built easily across multiple
-platforms and toolchains.
+The original documentation is kept in [`ORIGINAL-README.md`](ORIGINAL-README.md).
+For porting notes (what libmagic assumes from POSIX and how each assumption
+is handled on Windows), see [`docs/LECCIONES-PORTEO.md`](docs/LECCIONES-PORTEO.md) (in Spanish).
 
-## Goals
+## What gets built
 
-This fork focuses on:
+| Target       | Output                                   |
+|--------------|------------------------------------------|
+| `magic`      | libmagic: static by default, shared with `-DBUILD_SHARED_LIBS=ON` (`libmagic.lib`/`libmagic.dll` on MSVC) |
+| `file`       | the `file` command-line tool              |
+| `magic_mgc`  | `magic.mgc`, compiled from `magic/Magdir` with the freshly built `file -C` |
+| `file_test`  | upstream's `tests/test.c` driver, used by `ctest` |
 
-* Multiplatform builds (Linux, Windows, macOS)
-* Multiple toolchains (GCC, Clang, MSVC, MinGW)
-* Dependency integration (system packages or vcpkg)
-* Static builds for portable toolchains
-* Embedded `magic.mgc` database support
+Options:
 
-The intent is to make `file` easier to integrate into:
+| Option               | Default | Meaning |
+|----------------------|---------|---------|
+| `BUILD_SHARED_LIBS`  | `OFF`   | Build libmagic as a shared library |
+| `FILE_ENABLE_ZLIB`   | `ON`    | Built-in gzip/zlib decompression, if zlib is found |
+| `FILE_ENABLE_BZLIB`  | `ON`    | Built-in bzip2 decompression, if bzip2 is found |
+| `FILE_ENABLE_XZLIB`  | `ON`    | Built-in xz/lzma decompression, if liblzma is found |
+| `FILE_ENABLE_ZSTD`   | `ON`    | Built-in zstd decompression, if zstd is found |
+| `FILE_BUILD_TESTS`   | `ON`    | Build the test driver and register the upstream tests |
 
-* portable development environments
-* custom toolchains
-* build systems
-* cross-platform distributions
+The compression libraries are optional: when one isn't found, the build
+continues without it. The configure step prints a summary line listing the
+regex backend, the decompressors and the replacement functions in use.
 
-## Differences from upstream
+## Building on Linux (gcc or clang)
 
-Main changes include:
+Requirements: CMake ≥ 3.16, a C compiler, and optionally the development
+packages for zlib, bzip2, xz (liblzma) and zstd.
 
-* Modern **CMake build system**
-* Optional **fully static builds**
-* Optional **embedded magic database**
-* Improved integration with **vcpkg and system package managers**
-* Simplified build workflow for Windows and Linux
-
-## Upstream project
-
-This fork is based on the official project:
-
-https://github.com/file/file
-
-The original documentation and README are preserved in:
-
+```sh
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
+cmake --build build -j
+ctest --test-dir build -j8
+./build/file -m build/magic.mgc /bin/ls
 ```
-ORIGINAL-README.md
+
+Use clang with `-DCMAKE_C_COMPILER=clang`. To install:
+`cmake --install build --prefix /usr/local` (installs `magic.mgc` to
+`<prefix>/share/misc/magic.mgc`).
+
+## Building on Windows (MSVC x64, native)
+
+Requirements: Visual Studio 2022 or newer with the C++ workload, CMake ≥ 3.16
+and [vcpkg](https://github.com/microsoft/vcpkg). The dependencies are listed
+in [`vcpkg.json`](vcpkg.json) (manifest mode). `pcre2` is required on Windows
+because MSVC has no `<regex.h>`; the compression libraries are optional.
+
+```powershell
+git clone https://github.com/microsoft/vcpkg C:\path\to\vcpkg
+C:\path\to\vcpkg\bootstrap-vcpkg.bat -disableMetrics
+
+cmake -S . -B build -G "Visual Studio 17 2022" -A x64 `
+  -DCMAKE_TOOLCHAIN_FILE=C:\path\to\vcpkg\scripts\buildsystems\vcpkg.cmake `
+  -DVCPKG_TARGET_TRIPLET=x64-windows-static-md
+cmake --build build --config Release
+ctest --test-dir build -C Release -j8
+.\build\Release\file.exe .\build\Release\file.exe
 ```
 
-Please refer to that file for detailed information about the
-original project, usage, and file format detection capabilities.
+With Visual Studio 2026, use `-G "Visual Studio 18 2026"`. The
+`x64-windows-static-md` triplet links the dependencies statically, so
+`file.exe` needs only the system and VC++ runtime DLLs. With `x64-windows`, the dependency DLLs
+must sit next to `file.exe`.
+
+The build copies `magic.mgc` next to `file.exe`. On Windows, libmagic looks
+for the database next to the executable or DLL (or in `..\share\misc\` when
+it lives in a `bin` directory). You can also set the `MAGIC` environment
+variable or pass `-m`.
+
+> Keep `magic/` and `tests/` byte-exact: `.gitattributes` disables line-ending
+> conversion for them. If you cloned with `core.autocrlf=true` before this
+> file existed, run `git rm -r --cached magic tests && git checkout -- magic tests`.
 
 ## Status
 
-Work in progress. The goal is to maintain compatibility with the
-upstream project while improving build portability.
+Upstream test suite (`tests/*.testfile` vs `*.result`, 86 tests) run through `ctest`:
+
+| Toolchain                                      | libmagic | Result |
+|------------------------------------------------|----------|--------|
+| gcc 16.2, Linux (Arch, glibc)                  | static   | 86/86 |
+| gcc 16.2, Linux (Arch, glibc)                  | shared   | 86/86 |
+| clang 23, Linux (Arch, glibc)                  | static   | 86/86 |
+| gcc 15.2, Linux (Alpine, musl)                 | static   | 86/86 |
+| MSVC 19.51 x64, Windows 10 (vcpkg, PCRE2)      | static   | 86/86 |
+| MSVC 19.51 x64, Windows 10 (vcpkg, PCRE2)      | DLL      | 86/86 |
+
+What works on Windows:
+
+* identification of files, directories and stdin (`file -`), `-i`/`--mime`, `-k`, `-e`…;
+* compiling the database (`file -C`) and loading it from a file or a directory;
+* `-z` with the built-in decompressors (gzip/zlib, bzip2, xz, zstd);
+* regex magic through PCRE2's POSIX API.
+
+Limitations on Windows:
+
+* **external decompressors** (`-z` on formats that need running `lzip`,
+  `lrzip`, `compress`, etc.) aren't available, because they need `fork`/`exec`.
+  libmagic reports `External decompressor ... is not supported on this platform`;
+* **symlinks** aren't reported (no `lstat`/`readlink`): `-h`/`-L` behave the same;
+* no **seccomp/landlock** sandboxing (`-S` does nothing);
+* regex runs on PCRE, which is not strictly POSIX ERE (it picks the leftmost
+  alternative rather than the longest match). The upstream suite doesn't hit
+  this difference;
+* `magic.mgc` produced by MSVC isn't byte-identical to the glibc one. The
+  sort order of DER entries with equal strength depends on `qsort`; the
+  results are the same.
+
+## Differences from upstream
+
+* Added `CMakeLists.txt`, `cmake/config.h.cmake`, `vcpkg.json` and the
+  `win32/` shims. The autotools build is untouched and still works.
+* `src/softmagic.c`: backport of upstream commit `fbac7e72`, which fixes a
+  regression that broke relative continuations (62/86 tests failed without it).
+* `src/compress.c`, `src/funcs.c`, `src/file.h`: `-z` with the built-in
+  decompressors no longer requires `fork` (`FILE_ZMAGIC_NOFORK`).
 
 ## License
 
-This project follows the same license as the upstream repository.
-
+Same license as upstream (BSD-2-Clause style, see [`COPYING`](COPYING)).
