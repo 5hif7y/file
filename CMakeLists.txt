@@ -353,6 +353,34 @@ if(FILE_BUILD_TESTS)
     string(REPLACE ";" "\\;" m_env "${m}")
     set_tests_properties(${name} PROPERTIES ENVIRONMENT "TZ=UTC;MAGIC=${m_env}")
   endforeach()
+
+  # Port tests: external decompressors (fork/posix_spawn on POSIX,
+  # CreateProcess on Windows). A .Z file is always handed to `gzip -cd',
+  # there is no built-in decompressor for it. Through magic_file() the child
+  # reads the file itself; through magic_buffer() it is fed by a pipe.
+  find_program(FILE_GZIP_PROGRAM gzip)
+  # (A POSIX build without fork has no external decompressors at all.)
+  if(FILE_GZIP_PROGRAM AND (HAVE_FORK OR WIN32))
+    get_filename_component(_gzdir "${FILE_GZIP_PROGRAM}" DIRECTORY)
+    set(_zfix ${CMAKE_CURRENT_SOURCE_DIR}/tests/port/words.txt.Z)
+    add_executable(file_zbuffer ${CMAKE_CURRENT_SOURCE_DIR}/tests/port/zbuffer.c)
+    target_include_directories(file_zbuffer PRIVATE ${FILE_INCLUDES})
+    target_compile_definitions(file_zbuffer PRIVATE ${FILE_DEFS})
+    target_compile_options(file_zbuffer PRIVATE ${FILE_COMPILE_OPTS})
+    target_link_libraries(file_zbuffer PRIVATE magic ${FILE_COMPAT_LIB}
+      ${FILE_REGEX_LIBS} ${FILE_PLATFORM_LIBS})
+    add_test(NAME port_zmagic_external_file
+             COMMAND file -z -b -m ${MAGIC_MGC} ${_zfix})
+    add_test(NAME port_zmagic_external_buffer COMMAND file_zbuffer ${_zfix})
+    foreach(t port_zmagic_external_file port_zmagic_external_buffer)
+      set_tests_properties(${t} PROPERTIES
+        PASS_REGULAR_EXPRESSION "ASCII text \\(compress'd data"
+        ENVIRONMENT "MAGIC=${MAGIC_MGC}"
+        ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:${_gzdir}")
+    endforeach()
+  else()
+    message(STATUS "external decompression tests skipped (no gzip or no fork)")
+  endif()
 endif()
 
 message(STATUS "file ${PROJECT_VERSION}: regex = ${FILE_REGEX_BACKEND}; "
