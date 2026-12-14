@@ -1,0 +1,6 @@
+# Magic sources and test vectors must keep their exact bytes: a checkout
+# with core.autocrlf=true would turn them into CRLF and break both
+# `file -C` (invalid offsets) and the expected results.
+magic/** -text
+tests/** -text
+*.sh text eol=lf
