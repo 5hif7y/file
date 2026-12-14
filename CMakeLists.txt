@@ -201,6 +201,10 @@ set(LIBMAGIC_SOURCES
   is_csv.c is_json.c is_simh.c is_tar.c readelf.c print.c fsmagic.c funcs.c
   apptype.c der.c cdf.c cdf_time.c readcdf.c)
 list(TRANSFORM LIBMAGIC_SOURCES PREPEND ${SRC}/)
+if(WIN32 AND NOT HAVE_FORK)
+  # External decompressors (gzip -cd, lzip, lz4...) through CreateProcess.
+  list(APPEND LIBMAGIC_SOURCES ${CMAKE_CURRENT_SOURCE_DIR}/win32/spawn.c)
+endif()
 
 # The replacement functions are compiled into their own static library so
 # that both libmagic and file(1) can use them even when libmagic is shared

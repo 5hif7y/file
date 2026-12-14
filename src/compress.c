@@ -46,6 +46,9 @@ FILE_RCSID("@(#)$File: compress.c,v 1.158 2024/11/10 16:52:27 christos Exp $")
 #ifdef HAVE_SPAWN_H
 #include <spawn.h>
 #endif
+#if !HAVE_FORK && defined(_WIN32)
+#include "../win32/spawn.h"
+#endif
 #include <stdio.h>
 #include <string.h>
 #include <errno.h>
@@ -1026,7 +1029,9 @@ writechild(int fd, const void *old, size_t n)
 	/* parent */
 	return pid;
 }
+#endif /* HAVE_FORK */
 
+#if HAVE_FORK || defined(_WIN32)
 static ssize_t
 filter_error(unsigned char *ubuf, ssize_t n)
 {
@@ -1054,8 +1059,42 @@ filter_error(unsigned char *ubuf, ssize_t n)
 		*ubuf = toupper(*ubuf);
 	return n;
 }
+#endif /* HAVE_FORK || _WIN32 */
 
-#endif /* HAVE_FORK */
+#if !HAVE_FORK && defined(_WIN32)
+/*
+ * The fork()/exec() path below, done with CreateProcess (win32/spawn.c).
+ * Same contract: whatever the child writes to stderr, unless its output
+ * filled the buffer, is reported as the decompression error.
+ */
+file_private int
+uncompress_win32(int fd, size_t bytes_max, size_t method,
+    const unsigned char *old, unsigned char **newch, size_t *n)
+{
+	char emsg[512];
+	unsigned char *ebuf;
+	size_t r, re;
+
+	if ((ebuf = CAST(unsigned char *, malloc(bytes_max + 1))) == NULL)
+		return makeerror(newch, n, "No buffer, %s", strerror(errno));
+	if (file_win32_filter(compr[method].argv, fd, old, *n, *newch,
+	    bytes_max, &r, ebuf, bytes_max, &re, emsg, sizeof(emsg)) == -1) {
+		free(ebuf);
+		return makeerror(newch, n, "%s", emsg);
+	}
+	if (r < bytes_max && re > 0) {
+		memcpy(*newch, ebuf, re);
+		free(ebuf);
+		*n = CAST(size_t, filter_error(*newch, CAST(ssize_t, re)));
+		return ERRDATA;
+	}
+	free(ebuf);
+	*n = r;
+	/* NUL terminate, as every buffer is handled here. */
+	(*newch)[*n] = '\0';
+	return OKDATA;
+}
+#endif
 
 file_private const char *
 methodname(size_t method)
@@ -1161,10 +1200,14 @@ uncompressbuf(int fd, size_t bytes_max, size_t method, int nofork,
 	}
 
 #if !HAVE_FORK
+#ifdef _WIN32
+	return uncompress_win32(fd, bytes_max, method, old, newch, n);
+#else
 	/* No fork/exec here: only the built-in decompressors are usable. */
 	(void)fd;
 	return makeerror(newch, n, "External decompressor `%s' is not "
 	    "supported on this platform", compr[method].argv[0]);
+#endif
 #else
 	(void)fflush(stdout);
 	(void)fflush(stderr);
